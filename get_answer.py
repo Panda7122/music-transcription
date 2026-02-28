@@ -83,11 +83,11 @@ if folder_path.exists():
             notes.append({
                 "onset": onset,
                 "offset": offset,
-                "pitch": min(83, max(36, pitchname[pitch[:-1]]+octave(pitch[-1])-12))
+                "pitch": min(83, max(36, pitchname[pitch[:-1]]+octave(pitch[-1])))
             })
         meterInfo = []
         bpmInfo = []
-        with open(f"JBM/qpr_vocal/{filename}_qpr.txt", 'r') as f:
+        with open(f"JBM/qpr_vocal_corr/{filename}_qpr.txt", 'r') as f:
             lines = [line for line in f.read().split('\n') if line.strip()]
             for line in lines:
                 if line[:2] == '# ':
@@ -154,7 +154,7 @@ if folder_path.exists():
             offset_tick = note['offset']
             offset_frame_idx = tick2frame(offset_tick, beat, n_frames)
             # print(note['pitch'])
-            if 36 <= note['pitch'] <= 83:            
+            if 36 <= note['pitch'] <= 83:
                 resultTable[onset_frame_idx:offset_frame_idx+1, 4 + note['pitch'] - 36] = 1
             resultTable[onset_frame_idx:offset_frame_idx+1, 1] = 0 # silence
             resultTable[onset_frame_idx, 0] = 1 # onset

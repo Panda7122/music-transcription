@@ -23,7 +23,7 @@ parser.add_argument('--silence_threshold', default=0.5, type=float, help='silenc
 parser.add_argument('--beat_threshold', default=0.5, type=float, help='beat threshold')
 parser.add_argument('--downbeat_threshold', default=0.5, type=float, help='downbeat threshold')
 args = parser.parse_args()
-result_dir = Path('./result_cnn/')
+result_dir = Path(args.result_dir)
 threshold = {
     "onset": 0.5,
     "silence":0.5,
@@ -54,7 +54,7 @@ def str2noteid(s: str) -> int:
     pitch_str = letter + accidental
     octave = int(octave_part)
     index = pitch2str.index(pitch_str)
-    note_id = 12 * (octave+1) + index
+    note_id = 12 * (octave + 1) + index
     return int(note_id)
 error_count = 0
 TPQN = 480
@@ -178,6 +178,7 @@ for file_path in result_dir.glob('*/*.pt'):
     draw_compare(filename, "downbeat", expect_downbeat, torch.sigmoid(data[:, 3]), torch.sigmoid(input_downbeat))
     
     for frame, row in enumerate(data):
+        
         if torch.sigmoid(row[0]).item() > threshold['onset']:
             prev = torch.sigmoid(data[frame-1][0]).item() if frame > 0 else -1.0
             nxt = torch.sigmoid(data[frame+1][0]).item() if frame < data.shape[0]-1 else -1.0
@@ -381,7 +382,8 @@ for file_path in result_dir.glob('*/*.pt'):
         print(f"[baseline] Median Pitch Difference: {np.median(np.array(baseline_diffs)):.2f}")
 
     print( f"[baseline] len: ref: {len(expect_intervals)}, est: {len(predict_intervals)}")
-    
+    # print(expect_pitches, end='\n\n')
+    # print(baseline_pitches)
     baseline_eval = mir_eval.transcription.evaluate(expect_intervals, expect_pitches, baseline_intervals, baseline_pitches)
     # print(expect_intervals.shape, expect_pitches.shape)
     predict_eval = dict(mir_eval.transcription.evaluate(expect_intervals, expect_pitches, predict_intervals, predict_pitches))

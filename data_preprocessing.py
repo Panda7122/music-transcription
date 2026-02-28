@@ -12,7 +12,7 @@ def main():
     meta_df = pandas.DataFrame(columns=["audio_id", "TPQN"] + [f"instr{i}" for i in range(16)] + [f"program{i}" for i in range(16)])
     for audio in tqdm(audio_list):
         ipr_filename = f"JBM/syncIpr_vocal_corr/{audio}_ipr.txt"
-        qpr_filename = f"JBM/qpr_vocal/{audio}_qpr.txt"
+        qpr_filename = f"JBM/qpr_vocal_corr/{audio}_qpr.txt"
         data_filename = f"./preprocess_data/{audio}.csv"
         ipr = [line for line in open(ipr_filename, "r").read().split('\n') if line.strip()]
         qpr = [line for line in open(qpr_filename, "r").read().split('\n') if line.strip()]

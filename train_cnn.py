@@ -108,7 +108,7 @@ class CNNModel(torch.nn.Module):
         
         x = x.permute(0, 2, 1)
         x = self.fc(x)
-        # x  = x + input_data
+        x  = x + input_data
         return x
         # return input_data
 class musicDataset(Dataset):
