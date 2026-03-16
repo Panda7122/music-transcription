@@ -5,7 +5,7 @@ import pickle
 import numpy as np
 import pandas as pd
 import torch.nn.functional as F
-import tqdm
+from tqdm import tqdm
 import matplotlib.pyplot as plt
 import mir_eval
 import math
@@ -18,17 +18,17 @@ parser.add_argument('--eval_dir', default="./eval/", help='eval output path')
 parser.add_argument('--note_posteriorgram_dir', default="./raw_logits/", help='model input note posteriorgram')
 parser.add_argument('--beat_posteriorgram_dir', default="./beat_prob/", help='model input beat posteriorgram')
 parser.add_argument('--expect_result_dir', default="./expect_prob_table/", help='expect output dir')
-parser.add_argument('--onset_threshold', default=0.5, type=float, help='onset threshold')
-parser.add_argument('--silence_threshold', default=0.5, type=float, help='silence threshold')
-parser.add_argument('--beat_threshold', default=0.5, type=float, help='beat threshold')
-parser.add_argument('--downbeat_threshold', default=0.5, type=float, help='downbeat threshold')
+parser.add_argument('--onset_threshold', default=0.8, type=float, help='onset threshold')
+parser.add_argument('--silence_threshold', default=0.4, type=float, help='silence threshold')
+parser.add_argument('--beat_threshold', default=0.6, type=float, help='beat threshold')
+parser.add_argument('--downbeat_threshold', default=0.7, type=float, help='downbeat threshold')
 args = parser.parse_args()
 result_dir = Path(args.result_dir)
 threshold = {
-    "onset": 0.5,
-    "silence":0.5,
-    "beat":0.5,
-    "downbeat":0.5,
+    "onset": args.onset_threshold,
+    "silence":args.silence_threshold,
+    "beat":args.beat_threshold,
+    "downbeat":args.downbeat_threshold,
 }
 pitch2hz = lambda p: 440.0 * 2 ** ((p - 69) / 12.0)
 hz2pitch = lambda hz: 69 + 12 * math.log2(hz / 440.0)
@@ -58,10 +58,10 @@ def str2noteid(s: str) -> int:
     return int(note_id)
 error_count = 0
 TPQN = 480
-def draw_compare(filename:str, filetype:str, expect:np.ndarray, predict:torch.Tensor, inputs:torch.Tensor):
+def draw_compare(filename:str, filetype:str, expect:np.ndarray, predict:torch.Tensor, inputs:torch.Tensor, datatype):
     frames = np.arange(expect.shape[0])
     # predict = torch.sigmoid(predict).cpu().numpy()
-    eval_dir = os.path.join(args.eval_dir, filetype)
+    eval_dir = os.path.join(args.eval_dir, datatype, filetype)
     file_dir = os.path.join(eval_dir, f"{filename}")
     predict = predict.cpu().numpy()
     inputs = inputs.cpu().numpy()
@@ -78,9 +78,9 @@ def draw_compare(filename:str, filetype:str, expect:np.ndarray, predict:torch.Te
             continue
         assert (predict[start_idx:end_idx] >= 0).all(), "predict contains negative values"
         plt.figure(figsize=(10, 3))
-        plt.plot(curr_frames, curr_expect, label=f'expect {filetype}', alpha=0.8)
-        plt.plot(curr_frames, curr_predict, label=f'predict {filetype}', alpha=0.8)
-        plt.plot(curr_frames, curr_inputs, label=f'input {filetype}', alpha=0.8)
+        plt.plot(curr_frames, curr_expect, label=f'expect {filetype}', alpha=0.8, linewidth=0.5)
+        plt.plot(curr_frames, curr_predict, label=f'predict {filetype}', alpha=0.8, linewidth=0.5)
+        plt.plot(curr_frames, curr_inputs, label=f'input {filetype}', alpha=0.8, linewidth=0.5)
         plt.xlabel('frame')
         plt.ylabel('probability')
         plt.title(f"{filetype} of {filename} (Frames {start_idx}-{end_idx})")
@@ -114,19 +114,26 @@ def frame2tick(frame, beat:list, n_ticks):
     tick_idx = max(0, min(n_ticks - 1, tick_idx))
     return tick_idx
 # Iterate through all .pt files in the directory
+index = 1
+progress_bar = tqdm(total=100)
+
 for file_path in result_dir.glob('*/*.pt'):
     data:torch.Tensor = torch.load(file_path)
     # filename = os.path.splitext(file_path)[0].split('_')[1]
     filename = os.path.split(os.path.splitext(file_path)[0])[1]
     source = os.path.split(os.path.split(os.path.splitext(file_path)[0])[0])[1]
-    if source != "test":
-        continue
-    print(f"Loading: {filename} (from {source} set)")
-    
+    # if source != "test":
+    #     continue
+    print(f"[{index}]Loading: {filename} (from {source} set)")
+    index += 1
+    progress_bar.reset()
+    progress_bar.set_description("loading posteriorgram for beat and note")
     with open(os.path.join(args.note_posteriorgram_dir, f"{filename}.pkl"), 'rb') as f:
         posteriorgram = pickle.load(f)
     beat = np.load(os.path.join(args.beat_posteriorgram_dir, f"{filename}.npy"))
     beat_tensor = torch.from_numpy(beat).float().unsqueeze(0)
+    progress_bar.update(5)
+    progress_bar.set_description("interpolate the beat to note shape")
     
     target_length = (beat_tensor.shape[2] * beat_frame_rate[1] * note_frame_rate[0]) / (beat_frame_rate[0] * note_frame_rate[1])
     target_length = int(round(target_length))
@@ -145,11 +152,12 @@ for file_path in result_dir.glob('*/*.pt'):
         else:
             beat_tensor_aligned = beat_tensor_aligned[:, :len(posteriorgram[filename])]
     beat_tensor_aligned = beat_tensor_aligned.permute(1, 0)
+    progress_bar.update(5)
     input_onset = torch.from_numpy(np.array([x[-1][0] for x in posteriorgram[filename]]))
-    input_silence = torch.from_numpy(np.array([x[-1][1] for x in posteriorgram[filename]]))
+    input_silence = torch.from_numpy(np.array([x[-1][2] for x in posteriorgram[filename]]))
     input_beat = beat_tensor_aligned[:, 0]
     input_downbeat = beat_tensor_aligned[:, 1]
-    posteriorgram = np.array([x[-1][-48:] for x in posteriorgram[filename]])
+    posteriorgram = np.array([x[-1][-48-32:-32] for x in posteriorgram[filename]])
     posteriorgram = torch.from_numpy(posteriorgram)
     
     # Process the loaded data here
@@ -167,22 +175,34 @@ for file_path in result_dir.glob('*/*.pt'):
     expect_table = np.load(expect_table_path, allow_pickle=False)
     frames = np.arange(expect_table.shape[0])
     expect_onset = expect_table[:, 0]
+    progress_bar.set_description("drawing onset compare gram")
+    sigmoided_data = torch.sigmoid(data)
+    
     # print( torch.exp(input_onset).max(), torch.exp(input_onset).min())
-    draw_compare(filename, "onset", expect_onset, torch.sigmoid(data[:, 0]), torch.sigmoid(input_onset))
+    draw_compare(filename, "onset", expect_onset, sigmoided_data[:, 0], torch.sigmoid(input_onset),source)
 
     expect_silence = expect_table[:, 1]
-    draw_compare(filename, "silence", expect_silence, torch.sigmoid(data[:, 1]), torch.sigmoid(input_silence))
-    expect_beat = expect_table[:, 2]
-    draw_compare(filename, "beat", expect_beat, torch.sigmoid(data[:, 2]), torch.sigmoid(input_beat))
-    expect_downbeat = expect_table[:, 3]
-    draw_compare(filename, "downbeat", expect_downbeat, torch.sigmoid(data[:, 3]), torch.sigmoid(input_downbeat))
+    progress_bar.update(10)
+    progress_bar.set_description("drawing silence compare gram")
     
-    for frame, row in enumerate(data):
+    draw_compare(filename, "silence", expect_silence, sigmoided_data[:, 1], torch.sigmoid(input_silence),source)
+    expect_beat = expect_table[:, 2]
+    progress_bar.update(10)
+    progress_bar.set_description("drawing beat compare gram")
+    draw_compare(filename, "beat", expect_beat, sigmoided_data[:, 2], torch.sigmoid(input_beat),source)
+    expect_downbeat = expect_table[:, 3]
+    progress_bar.update(10)
+    progress_bar.set_description("drawing downbeat compare gram")
+    draw_compare(filename, "downbeat", expect_downbeat, sigmoided_data[:, 3], torch.sigmoid(input_downbeat),source)
+    progress_bar.update(10)
+    progress_bar.set_description("postprocess result")
+    total_frame = data.shape[0]
+    for frame, row in enumerate(sigmoided_data):
         
-        if torch.sigmoid(row[0]).item() > threshold['onset']:
-            prev = torch.sigmoid(data[frame-1][0]).item() if frame > 0 else -1.0
-            nxt = torch.sigmoid(data[frame+1][0]).item() if frame < data.shape[0]-1 else -1.0
-            if torch.sigmoid(row[0]).item() > prev and torch.sigmoid(row[0]).item() > nxt:
+        if row[0].item() > threshold['onset']:
+            prev = sigmoided_data[frame-1][0].item() if frame > 0 else -1.0
+            nxt = sigmoided_data[frame+1][0].item() if frame < sigmoided_data.shape[0]-1 else -1.0
+            if row[0].item() > prev and row[0].item() > nxt:
                 # print(torch.sigmoid(row[0]).item())
                 if isonset:
                     duration_frame = frame-onset_frame
@@ -206,7 +226,7 @@ for file_path in result_dir.glob('*/*.pt'):
                 onset_frame = frame
                 onsetNote.append(torch.argmax(posteriorgram[frame]).item()+36)
                 
-        if isonset and torch.sigmoid(row[1]).item() > threshold["silence"]: #offset
+        if isonset and row[1].item() > threshold["silence"]: #offset
             duration_frame = frame-onset_frame
             if duration_frame>0:
                 haveOffset = True
@@ -223,18 +243,22 @@ for file_path in result_dir.glob('*/*.pt'):
                     "label": '-',
                 })
                 id += 1
-        cur = torch.sigmoid(row[2]).item()
+        cur = row[2].item()
         if cur > threshold['beat']:
-            prev = torch.sigmoid(data[frame-1][2]).item() if frame > 0 else -1.0
-            nxt = torch.sigmoid(data[frame+1][2]).item() if frame < data.shape[0]-1 else -1.0
+            prev = sigmoided_data[frame-1][2].item() if frame > 0 else -1.0
+            nxt = sigmoided_data[frame+1][2].item() if frame < sigmoided_data.shape[0]-1 else -1.0
             if cur > prev and cur > nxt:
                 beatTime.append(frame)
-        cur = torch.sigmoid(row[3]).item()
+        cur = row[3].item()
         if cur >= threshold['downbeat'] :
-            prev = torch.sigmoid(data[frame-1][2]).item() if frame > 0 else -1.0
-            nxt = torch.sigmoid(data[frame+1][2]).item() if frame < data.shape[0]-1 else -1.0
+            prev = sigmoided_data[frame-1][2].item() if frame > 0 else -1.0
+            nxt = sigmoided_data[frame+1][2].item() if frame < sigmoided_data.shape[0]-1 else -1.0
             if cur > prev and cur > nxt and frame in beatTime:
                 downbeatTime.append(frame)
+        progress_bar.update(40/total_frame)
+    # progress_bar.reset()
+    # progress_bar.update(90)
+    
     if isonset:
         duration_frame = data.shape[0]-onset_frame+1
         if duration_frame>0:
@@ -254,11 +278,11 @@ for file_path in result_dir.glob('*/*.pt'):
             id += 1
     
     if not haveOnset:
-        print("don't have onset in this result")
+        tqdm.write("don't have onset in this result")
         error_count += 1
         continue
     elif not haveOffset:
-        print("don't have offset in this result")
+        tqdm.write("don't have offset in this result")
         error_count += 1
         continue
     elif len(notes) == 0:
@@ -276,6 +300,7 @@ for file_path in result_dir.glob('*/*.pt'):
     average_duration = (beatTime[-1] - beatTime[0])/len(beatTime)
     framepertick = (average_duration * 4)/(note_per_beat* TPQN)
     bpm = (60*spf[1])/(average_duration*spf[0])
+    progress_bar.set_description("saving result")
     
     for i, b in enumerate(beatTime[1:]):
         beat_duration.append((b-beatTime[i]) / framepertick)
@@ -292,18 +317,13 @@ for file_path in result_dir.glob('*/*.pt'):
         f.write(f"# SPQN\t0\t{60/bpm:6f}\t{bpm:6f}\n")
         for note in notes:
             f.write(f"{note['id']}\t{note['onset']/framepertick}\t{note['offset']/framepertick}\t{note['pitch']}\t{note['channel']}\t{note['voice']}\t{note['label']}\n")
-    # baseline_threshold = 0.32
-    # answer_onset_frame = np.array([idx*spf[0]/spf[1] for idx, onset_prob in enumerate(expect_onset) if onset_prob], dtype=np.float32)
-    # baselinse_onset_frame = np.array([idx*spf[0]/spf[1] for idx, onset_prob in enumerate(input_onset) if torch.sigmoid(onset_prob).item()>=baseline_threshold], dtype=np.float32)
-    # predict_onset_frame = np.array([note['onset']*spf[0]/spf[1] for note in notes], dtype=np.float32)
-    
-    # f_measure = mir_eval.onset.f_measure(answer_onset_frame,predict_onset_frame, 0.5)
-    # baseline_f_measure = mir_eval.onset.f_measure(answer_onset_frame, baselinse_onset_frame, 0.5)
+    progress_bar.update(5)
     expect_intervals = []
     expect_pitches = []
     isonset = 0
     onset_time = 0
     onsetNote = []
+    progress_bar.set_description("processing expect table and show information")
     
     for frame, expect_row in enumerate(expect_table):
         if expect_row[0] >= 1:
@@ -314,11 +334,7 @@ for file_path in result_dir.glob('*/*.pt'):
                 expect_pitches.append(pitch2hz(pitch))
             isonset = 1
             onset_time = frame
-            # print(np.argmax(expect_row[4:]))
-            # print(expect_row[4:])
             onsetNote.append(np.argmax(expect_row[4:])+36)
-            # print(noteid2str(onsetNote))
-            # print(onsetNote)
         elif expect_row[1] >= 1 and isonset==1:
             isonset = 0
             pitch = stats.mode(onsetNote, keepdims=False)[0]
@@ -332,7 +348,7 @@ for file_path in result_dir.glob('*/*.pt'):
         expect_pitches.append(pitch2hz(pitch))
     expect_intervals = np.array(expect_intervals, dtype=float)
     expect_pitches = np.array(expect_pitches, dtype=float)
-    # print(expect_intervals.shape)
+    # tqdm.write(expect_intervals.shape)
     # keep only notes where onset < offset
     predict_intervals = np.array([[note['onset']*spf[0]/spf[1], note['offset']*spf[0]/spf[1]] for note in notes if note['onset'] < note['offset']], dtype=float)
     predict_pitches = np.array([pitch2hz(str2noteid(note['pitch'])) for note in notes if note['onset'] < note['offset']], dtype=float)
@@ -340,21 +356,23 @@ for file_path in result_dir.glob('*/*.pt'):
     # Calculate matches for debugging (Ignoring pitch to check timing, then checking pitch error)
     matching = mir_eval.transcription.match_notes(expect_intervals, expect_pitches, predict_intervals, predict_pitches, onset_tolerance=0.05, pitch_tolerance=10000.0)
     
-    print(f"Matched notes (ignoring pitch tolerance): {len(matching)} / {len(expect_intervals)} (Ref)")
+    tqdm.write(f"Matched notes (ignoring pitch tolerance): {len(matching)} / {len(expect_intervals)} (Ref)")
     diffs = []
-    print("--- Pitch Error Analysis (Sample of matches) ---")
-    for i, (ref_idx, est_idx) in enumerate(matching[:10]): 
-        ref_p = hz2pitch(expect_pitches[ref_idx])
-        est_p = hz2pitch(predict_pitches[est_idx])
-        diff = est_p - ref_p
-        diffs.append(diff)
-        print(f"Match {i}: Ref {ref_p:.1f} vs Est {est_p:.1f} (Diff: {diff:.1f})")
-    
-    if len(matching) > 0:
-        print(f"Median Pitch Difference: {np.median(np.array(diffs)):.2f}")
+    tqdm.write("--- Predict Pitch Error Analysis (Sample of matches) ---")
+    try:
+        for i, (ref_idx, est_idx) in enumerate(matching[:10]): 
+            ref_p = hz2pitch(expect_pitches[ref_idx])
+            est_p = hz2pitch(predict_pitches[est_idx])
+            diff = est_p - ref_p
+            diffs.append(diff)
+            tqdm.write(f"Match {i}: Ref {ref_p:.1f} vs Est {est_p:.1f} (Diff: {diff:.1f})")
+        if len(matching) > 0:
+            tqdm.write(f"Median Pitch Difference: {np.median(np.array(diffs)):.2f}")
+    except Exception as e:
+        tqdm.write(f"Error in predict analysis: {e}")
 
-    print( f"len: ref: {len(expect_intervals)}, est: {len(predict_intervals)}")
-    # print(predict_intervals.shape)
+    tqdm.write( f"len: ref: {len(expect_intervals)}, est: {len(predict_intervals)}")
+    # tqdm.write(predict_intervals.shape)
     
     baseline_intervals = []
     baseline_pitches = []
@@ -368,26 +386,25 @@ for file_path in result_dir.glob('*/*.pt'):
     
     matching = mir_eval.transcription.match_notes(expect_intervals, expect_pitches, baseline_intervals, baseline_pitches, onset_tolerance=0.05, pitch_tolerance=10000.0)
     
-    print(f"Matched notes (ignoring pitch tolerance): {len(matching)} / {len(expect_intervals)} (Ref)")
+    tqdm.write(f"Matched notes (ignoring pitch tolerance): {len(matching)} / {len(expect_intervals)} (Ref)")
     baseline_diffs = []
-    print("--- Pitch Error Analysis (Sample of matches) ---")
-    for i, (ref_idx, est_idx) in enumerate(matching[:10]): 
-        ref_p = hz2pitch(expect_pitches[ref_idx])
-        est_p = hz2pitch(predict_pitches[est_idx])
-        diff = est_p - ref_p
-        baseline_diffs.append(diff)
-        print(f"[baseline] Match {i}: Ref {ref_p:.1f} vs Est {est_p:.1f} (Diff: {diff:.1f})")
+    tqdm.write("--- Baseline Pitch Error Analysis (Sample of matches) ---")
+    try:
+        for i, (ref_idx, est_idx) in enumerate(matching[:10]): 
+            ref_p = hz2pitch(expect_pitches[ref_idx])
+            est_p = hz2pitch(baseline_pitches[est_idx])
+            diff = est_p - ref_p
+            baseline_diffs.append(diff)
+            tqdm.write(f"[baseline] Match {i}: Ref {ref_p:.1f} vs Est {est_p:.1f} (Diff: {diff:.1f})")
     
-    if len(diffs) > 0:
-        print(f"[baseline] Median Pitch Difference: {np.median(np.array(baseline_diffs)):.2f}")
-
-    print( f"[baseline] len: ref: {len(expect_intervals)}, est: {len(predict_intervals)}")
-    # print(expect_pitches, end='\n\n')
-    # print(baseline_pitches)
+        if len(diffs) > 0:
+            tqdm.write(f"[baseline] Median Pitch Difference: {np.median(np.array(baseline_diffs)):.2f}")
+    except Exception as e:
+        tqdm.write(f"Error in baseline analysis: {e}")
+        
+    tqdm.write( f"[baseline] len: ref: {len(expect_intervals)}, est: {len(predict_intervals)}")
     baseline_eval = mir_eval.transcription.evaluate(expect_intervals, expect_pitches, baseline_intervals, baseline_pitches)
-    # print(expect_intervals.shape, expect_pitches.shape)
     predict_eval = dict(mir_eval.transcription.evaluate(expect_intervals, expect_pitches, predict_intervals, predict_pitches))
-    # print(predict_eval)
     # Accumulate metrics
     if 'metrics' not in globals():
         metrics = {
@@ -406,23 +423,50 @@ for file_path in result_dir.glob('*/*.pt'):
         metrics['predict_onset_f'].append(predict_eval['Onset_F-measure'])
         metrics['predict_f_no_offset'].append(predict_eval['F-measure_no_offset'])
     
-    print(f"baseline Onset_F-measure: {baseline_eval['Onset_F-measure']}")
-    print(f"baseline F-measure_no_offset: {baseline_eval['F-measure_no_offset']}")
+    color = '\033[92m' if baseline_eval['Onset_F-measure'] > predict_eval['Onset_F-measure'] else '\033[91m'
+    reset = '\033[0m'
+    tqdm.write(f"baseline Onset_F-measure(COn F1-score): {color}{baseline_eval['Onset_F-measure']}{reset}")
+    color = '\033[92m' if baseline_eval['F-measure_no_offset'] > predict_eval['F-measure_no_offset'] else '\033[91m'
+    tqdm.write(f"baseline F-measure_no_offset(COnP F1-score): {color}{baseline_eval['F-measure_no_offset']}{reset}")
     
-    print(f"predict Onset_F-measure: {predict_eval['Onset_F-measure']}")
-    print(f"predict F-measure_no_offset: {predict_eval['F-measure_no_offset']}")
-
-# Print averages after the loop
+    color = '\033[92m' if baseline_eval['Onset_F-measure'] <= predict_eval['Onset_F-measure'] else '\033[91m'
+    tqdm.write(f"predict Onset_F-measure(COn F1-score): {color}{predict_eval['Onset_F-measure']}{reset}")
+    color = '\033[92m' if baseline_eval['F-measure_no_offset'] <= predict_eval['F-measure_no_offset'] else '\033[91m'
+    tqdm.write(f"predict F-measure_no_offset(COnP F1-score): {color}{predict_eval['F-measure_no_offset']}{reset}")
+    result_save_dir = os.path.join(args.eval_dir, source, "result")
+    os.makedirs(result_save_dir, exist_ok=True)
+    result_save_path = os.path.join(result_save_dir, f"{filename}.txt")
+    with open(result_save_path, "w") as f:
+        f.write(f"baseline COn F1-score: {baseline_eval['Onset_F-measure']}\n")
+        f.write(f"baseline COnP F1-score: {baseline_eval['F-measure_no_offset']}\n")
+        f.write(f"================================\n")
+        f.write(f"predict COn F1-score: {predict_eval['Onset_F-measure']}\n")
+        f.write(f"predict COnP F1-score: {predict_eval['F-measure_no_offset']}\n")
+    progress_bar.set_description("done")
+    if progress_bar.n > 95:
+        progress_bar.update(100-progress_bar.n)
+    else:   
+        progress_bar.update(5)
+# tqdm.write averages after the loop
 if 'metrics' in globals() and len(metrics['baseline_onset_f']) > 0:
-    print("\n" + "="*50)
-    print("AVERAGE METRICS ACROSS TEST FILES:")
-    print("="*50)
-    print(f"Baseline Onset_F-measure (avg): {np.mean(metrics['baseline_onset_f']):.4f}")
-    print(f"Baseline F-measure_no_offset (avg): {np.mean(metrics['baseline_f_no_offset']):.4f}")
-    # print(f"Baseline len of notes diff (avg): {np.mean(metrics['baseline_len_diff']):.4f}")
-    print(f"Predict Onset_F-measure (avg): {np.mean(metrics['predict_onset_f']):.4f}")
-    print(f"Predict F-measure_no_offset (avg): {np.mean(metrics['predict_f_no_offset']):.4f}")
-    # print(f"Predict len of notes diff (avg): {np.mean(metrics['predict_len_diff']):.4f}")
-    print("="*50)
-    # print(baseline_eval, predict_eval)
-print(error_count)
+    tqdm.write("\n" + "="*50)
+    tqdm.write("AVERAGE METRICS ACROSS TEST FILES:")
+    tqdm.write("="*50)
+    tqdm.write(f"Baseline Onset_F-measure(COn F1-score) (avg): {np.mean(metrics['baseline_onset_f']):.4f}")
+    tqdm.write(f"Baseline F-measure_no_offset(COnP F1-score) (avg): {np.mean(metrics['baseline_f_no_offset']):.4f}")
+    # tqdm.write(f"Baseline len of notes diff (avg): {np.mean(metrics['baseline_len_diff']):.4f}")
+    tqdm.write(f"Predict Onset_F-measure(COn F1-score) (avg): {np.mean(metrics['predict_onset_f']):.4f}")
+    tqdm.write(f"Predict F-measure_no_offset(COnP F1-score) (avg): {np.mean(metrics['predict_f_no_offset']):.4f}")
+    # tqdm.write(f"Predict len of notes diff (avg): {np.mean(metrics['predict_len_diff']):.4f}")
+    tqdm.write("="*50)
+    # tqdm.write(baseline_eval, predict_eval)
+tqdm.write(f"numbers of error data: {error_count}")
+
+"""
+TODO
+f1 score拿去validation
+調threshold參數(V)
+把baseline postprocess result concat 到 model input(V)
+training set, test set for postprocessing(V)
+
+"""

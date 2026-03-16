@@ -58,7 +58,7 @@ def calculate_loss(output, label, onset_criterion,silence_criterion,beat_criteri
     return onset_loss, silence_loss, beat_loss, downbeat_loss
 
 class LSTMModel(torch.nn.Module):
-    def __init__(self, input_dim=53, hidden_dim=128, output_dim=4, num_layers=2, kernal_size=31):
+    def __init__(self, input_dim=86, hidden_dim=128, output_dim=4, num_layers=2, kernal_size=31):
         super(LSTMModel, self).__init__()
         self.hidden_dim = hidden_dim
         self.num_layers = num_layers
@@ -86,7 +86,11 @@ class LSTMModel(torch.nn.Module):
         self.fc = torch.nn.Linear(hidden_dim, output_dim)
         
     def forward(self, x):
-        
+        input_onset = x[:,:,2:3]
+        input_silence = x[:,:,4:5]
+        input_beat = x[:,:,0:1]
+        input_downbeat = x[:,:,1:2]
+        input_data = torch.cat((input_onset, input_silence, input_beat, input_downbeat), dim=2)
         x = x.permute(0, 2, 1)
         # x shape: (batch, time, 53)
         residual1 = self.input_projection(x)
@@ -114,8 +118,9 @@ class LSTMModel(torch.nn.Module):
         x = F.relu(self.conv8(x))
         x = x + residual4
         x = x.permute(0, 2, 1)
-        output = self.fc(x)  # output shape: (batch, time, 4)
-        return output
+        x = self.fc(x)  # x shape: (batch, time, 4)
+        x  = x + input_data
+        return x
 class musicDataset(Dataset):
     def __init__(self, input, output):
         self.data = [d['data'] for d in input]
