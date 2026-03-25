@@ -6,11 +6,15 @@ import numpy as np
 import pandas as pd
 import torch.nn.functional as F
 from tqdm import tqdm
+import matplotlib
+matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import mir_eval
 import math
 from scipy import stats
 import argparse
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 # Directory containing .pt files
 parser = argparse.ArgumentParser(description='post processing argument')
 parser.add_argument('--result_dir', default="./result/", help='result of model')
@@ -58,37 +62,105 @@ def str2noteid(s: str) -> int:
     return int(note_id)
 error_count = 0
 TPQN = 480
-def draw_compare(filename:str, filetype:str, expect:np.ndarray, predict:torch.Tensor, inputs:torch.Tensor, datatype):
-    frames = np.arange(expect.shape[0])
-    # predict = torch.sigmoid(predict).cpu().numpy()
+def draw_compare(filename:str, filetype:str, groundtruth:np.ndarray, predict:torch.Tensor, baseline:torch.Tensor, datatype):
+    frames = np.arange(groundtruth.shape[0])
     eval_dir = os.path.join(args.eval_dir, datatype, filetype)
     file_dir = os.path.join(eval_dir, f"{filename}")
     predict = predict.cpu().numpy()
-    inputs = inputs.cpu().numpy()
+    baseline = baseline.cpu().numpy()
     os.makedirs(eval_dir, exist_ok=True)
     os.makedirs(file_dir, exist_ok=True)
     gap = 1000
-    for start_idx in range(0, expect.shape[0], gap):
-        end_idx = min(start_idx + gap, expect.shape[0])
+    for start_idx in range(0, groundtruth.shape[0], gap):
+        end_idx = min(start_idx + gap, groundtruth.shape[0])
         curr_frames = frames[start_idx:end_idx]
-        curr_expect = expect[start_idx:end_idx]
+        curr_groundtruth = groundtruth[start_idx:end_idx]
         curr_predict = predict[start_idx:end_idx]
-        curr_inputs = inputs[start_idx:end_idx]
+        curr_baseline = baseline[start_idx:end_idx]
         if len(curr_frames) == 0:
             continue
         assert (predict[start_idx:end_idx] >= 0).all(), "predict contains negative values"
         plt.figure(figsize=(10, 3))
-        plt.plot(curr_frames, curr_expect, label=f'expect {filetype}', alpha=0.8, linewidth=0.5)
+        plt.ylim(0, 1)
+        plt.plot(curr_frames, curr_groundtruth, label=f'groundtruth {filetype}', alpha=0.8, linewidth=0.5)
         plt.plot(curr_frames, curr_predict, label=f'predict {filetype}', alpha=0.8, linewidth=0.5)
-        plt.plot(curr_frames, curr_inputs, label=f'input {filetype}', alpha=0.8, linewidth=0.5)
+        plt.plot(curr_frames, curr_baseline, label=f'input {filetype}', alpha=0.8, linewidth=0.5)
         plt.xlabel('frame')
         plt.ylabel('probability')
         plt.title(f"{filetype} of {filename} (Frames {start_idx}-{end_idx})")
-        plt.legend()
+        plt.legend(loc="best")
         plt.tight_layout()
-        
         plt.savefig(os.path.join(file_dir, f"{start_idx:05d}_{end_idx:05d}.png"), dpi=150)
         plt.close()
+        
+def worker_draw_chunk(chunk_info, filename, filetype, eval_dir, file_dir, 
+                      groundtruth, predict, baseline, 
+                      groundtruth_ans, predict_ans, baseline_ans):
+    start_idx, end_idx = chunk_info
+    
+    # plt.switch_backend('Agg')
+    
+    frames = np.arange(start_idx, end_idx)
+    curr_gt = groundtruth[start_idx:end_idx]
+    curr_pred = predict[start_idx:end_idx]
+    curr_base = baseline[start_idx:end_idx]
+    
+    fig, axes = plt.subplots(3, 1, figsize=(10, 9))
+    data_list = [
+        (axes[0], curr_gt, 'groundtruth', groundtruth_ans),
+        (axes[1], curr_pred, 'predict', predict_ans),
+        (axes[2], curr_base, 'baseline', baseline_ans)
+    ]
+    
+    for ax, data, label, ans_list in data_list:
+        ax.plot(frames, data, label=f'{label} {filetype}', alpha=0.8, linewidth=0.5)
+        ax.set_ylim(0, 1)
+        ax.set_xlabel('frame')
+        ax.set_ylabel(label)
+        
+        for ans in ans_list:
+            if isinstance(ans, tuple):
+                if ans[0] < end_idx and ans[1] > start_idx:
+                    ax.axvspan(max(start_idx, ans[0]), min(end_idx, ans[1]), alpha=0.3, color='red')
+                elif ans[0] >= end_idx:
+                    break
+            else:
+                if start_idx <= ans < end_idx:
+                    ax.axvline(x=ans, color='red', linestyle='--', alpha=0.5)
+                elif ans >= end_idx:
+                    break
+        ax.legend(loc="upper right")
+
+    fig.suptitle(f"{filetype} of {filename} (Frames {start_idx}-{end_idx})")
+    fig.tight_layout()
+    save_path = os.path.join(file_dir, f"{start_idx:05d}_{end_idx:05d}_compare.png")
+    fig.savefig(save_path, dpi=120) 
+    plt.close(fig)
+
+def draw_subplot(filename:str, filetype:str, groundtruth:np.ndarray, predict:torch.Tensor, 
+                           baseline:torch.Tensor, datatype, groundtruth_ans, predict_ans, baseline_ans):
+    
+    eval_dir = os.path.join(args.eval_dir, datatype, filetype)
+    file_dir = os.path.join(eval_dir, f"{filename}")
+    os.makedirs(file_dir, exist_ok=True)
+
+    predict_np = predict.cpu().numpy()
+    baseline_np = baseline.cpu().numpy()
+    
+    total_len = groundtruth.shape[0]
+    gap = 1000
+    chunks = [(i, min(i + gap, total_len)) for i in range(0, total_len, gap)]
+    
+    worker_fn = partial(
+        worker_draw_chunk, 
+        filename=filename, filetype=filetype, 
+        eval_dir=eval_dir, file_dir=file_dir,
+        groundtruth=groundtruth, predict=predict_np, baseline=baseline_np,
+        groundtruth_ans=groundtruth_ans, predict_ans=predict_ans, baseline_ans=baseline_ans
+    )
+
+    with ProcessPoolExecutor(max_workers=os.cpu_count()) as executor:
+        list(tqdm(executor.map(worker_fn, chunks), total=len(chunks), desc=f"Drawing {filename}[{filetype}]",position=1))
 def frame2tick(frame, beat:list, n_ticks):
     lo, hi = 0, len(beat)
     while lo < hi:
@@ -115,7 +187,7 @@ def frame2tick(frame, beat:list, n_ticks):
     return tick_idx
 # Iterate through all .pt files in the directory
 index = 1
-progress_bar = tqdm(total=100)
+progress_bar = tqdm(total=100, position=0)
 
 for file_path in result_dir.glob('*/*.pt'):
     data:torch.Tensor = torch.load(file_path)
@@ -197,6 +269,42 @@ for file_path in result_dir.glob('*/*.pt'):
     progress_bar.update(10)
     progress_bar.set_description("postprocess result")
     total_frame = data.shape[0]
+    arg_max_posteriorgram = torch.argmax(posteriorgram, 1)
+    analysis_data = {
+        "ground_truth":{
+            "onset":[],   
+            "silence":[],   
+            "beat":[],   
+            "downbeat":[],   
+        },
+        "baseline":{
+            "onset":[],   
+            "silence":[],   
+            "beat":[],   
+            "downbeat":[],   
+        },
+        "predict":{
+            "onset":[],   
+            "silence":[],   
+            "beat":[],   
+            "downbeat":[],   
+        },
+    }
+    for frame, isbeat in enumerate(expect_beat):
+        if isbeat:
+            analysis_data['ground_truth']['beat'].append(frame)
+    for frame, isdownbeat in enumerate(expect_downbeat):
+        if isdownbeat:
+            analysis_data['ground_truth']['downbeat'].append(frame)
+            
+            
+    for frame, isbeat in enumerate(torch.sigmoid(input_beat)):
+        if isbeat:
+            analysis_data['baseline']['beat'].append(frame)
+    for frame, isdownbeat in enumerate(torch.sigmoid(input_downbeat)):
+        if isdownbeat:
+            analysis_data['baseline']['downbeat'].append(frame)
+            
     for frame, row in enumerate(sigmoided_data):
         
         if row[0].item() > threshold['onset']:
@@ -211,6 +319,8 @@ for file_path in result_dir.glob('*/*.pt'):
                         isonset = False
                         pitch = stats.mode(onsetNote, keepdims=False)[0]
                         onsetNote.clear()
+                        analysis_data['predict']['onset'].append(onset_frame)
+                        analysis_data['predict']['silence'].append((onset_frame,frame-1))
                         notes.append({
                             "id": id, 
                             "onset":onset_frame,
@@ -224,7 +334,7 @@ for file_path in result_dir.glob('*/*.pt'):
                 haveOnset = True
                 isonset = True
                 onset_frame = frame
-                onsetNote.append(torch.argmax(posteriorgram[frame]).item()+36)
+                onsetNote.append(arg_max_posteriorgram[frame].item()+36)
                 
         if isonset and row[1].item() > threshold["silence"]: #offset
             duration_frame = frame-onset_frame
@@ -233,6 +343,8 @@ for file_path in result_dir.glob('*/*.pt'):
                 isonset = False
                 pitch = stats.mode(onsetNote, keepdims=False)[0]
                 onsetNote.clear()
+                analysis_data['predict']['onset'].append(onset_frame)
+                analysis_data['predict']['silence'].append((onset_frame,frame-1))
                 notes.append({
                     "id": id, 
                     "onset":onset_frame,
@@ -248,12 +360,14 @@ for file_path in result_dir.glob('*/*.pt'):
             prev = sigmoided_data[frame-1][2].item() if frame > 0 else -1.0
             nxt = sigmoided_data[frame+1][2].item() if frame < sigmoided_data.shape[0]-1 else -1.0
             if cur > prev and cur > nxt:
+                analysis_data['predict']['beat'].append(frame)
                 beatTime.append(frame)
         cur = row[3].item()
         if cur >= threshold['downbeat'] :
             prev = sigmoided_data[frame-1][2].item() if frame > 0 else -1.0
             nxt = sigmoided_data[frame+1][2].item() if frame < sigmoided_data.shape[0]-1 else -1.0
             if cur > prev and cur > nxt and frame in beatTime:
+                analysis_data['predict']['downbeat'].append(frame)
                 downbeatTime.append(frame)
         progress_bar.update(40/total_frame)
     # progress_bar.reset()
@@ -266,6 +380,8 @@ for file_path in result_dir.glob('*/*.pt'):
             isonset = False
             pitch = stats.mode(onsetNote, keepdims=False)[0]
             onsetNote.clear()
+            analysis_data['predict']['onset'].append(onset_frame)
+            analysis_data['predict']['silence'].append((onset_frame,frame-1))
             notes.append({
                 "id": id, 
                 "onset":onset_frame,
@@ -330,6 +446,8 @@ for file_path in result_dir.glob('*/*.pt'):
             if isonset == 1:
                 pitch = stats.mode(onsetNote, keepdims=False)[0]
                 onsetNote.clear()
+                analysis_data['ground_truth']['onset'].append(onset_time)
+                analysis_data['ground_truth']['silence'].append((onset_time,frame))
                 expect_intervals.append([onset_time*spf[0]/spf[1], frame*spf[0]/spf[1]])
                 expect_pitches.append(pitch2hz(pitch))
             isonset = 1
@@ -339,9 +457,13 @@ for file_path in result_dir.glob('*/*.pt'):
             isonset = 0
             pitch = stats.mode(onsetNote, keepdims=False)[0]
             onsetNote.clear()
+            analysis_data['ground_truth']['onset'].append(onset_time)
+            analysis_data['ground_truth']['silence'].append((onset_time,frame))
             expect_intervals.append([onset_time*spf[0]/spf[1], frame*spf[0]/spf[1]])
             expect_pitches.append(pitch2hz(pitch))
     if isonset==1:
+        analysis_data['ground_truth']['onset'].append(onset_time)
+        analysis_data['ground_truth']['silence'].append((onset_time,expect_table.shape[0]))
         expect_intervals.append([onset_time*spf[0]/spf[1], expect_table.shape[0]*spf[0]/spf[1]])
         pitch = stats.mode(onsetNote, keepdims=False)[0]
         onsetNote.clear()
@@ -378,6 +500,8 @@ for file_path in result_dir.glob('*/*.pt'):
     baseline_pitches = []
     df = pd.read_csv(f"./baseline_result/{filename}.csv")
     for frame, row in df.iterrows():
+        analysis_data['baseline']['onset'].append(row["onset"]*spf[1]/spf[0])
+        analysis_data['baseline']['silence'].append((row["onset"]*spf[1]/spf[0],row["offset"]*spf[1]/spf[0]))
         baseline_intervals.append([row["onset"], row["offset"]])
         baseline_pitches.append(pitch2hz(row["pitch"]))
     baseline_intervals = np.array(baseline_intervals)
@@ -442,6 +566,17 @@ for file_path in result_dir.glob('*/*.pt'):
         f.write(f"================================\n")
         f.write(f"predict COn F1-score: {predict_eval['Onset_F-measure']}\n")
         f.write(f"predict COnP F1-score: {predict_eval['F-measure_no_offset']}\n")
+    
+    draw_subplot(filename, "onset", expect_onset, sigmoided_data[:, 0], torch.sigmoid(input_onset),source, 
+                 analysis_data['ground_truth']['onset'], analysis_data['predict']['onset'], analysis_data['baseline']['onset'])
+    draw_subplot(filename, "silence", expect_silence, sigmoided_data[:, 1], torch.sigmoid(input_silence),source, 
+                 analysis_data['ground_truth']['silence'], analysis_data['predict']['silence'], analysis_data['baseline']['silence'])
+    draw_subplot(filename, "beat", expect_beat, sigmoided_data[:, 2], torch.sigmoid(input_beat),source, 
+                 analysis_data['ground_truth']['beat'], analysis_data['predict']['beat'], analysis_data['baseline']['beat'])
+    
+    
+    draw_subplot(filename, "downbeat", expect_downbeat, sigmoided_data[:, 3], torch.sigmoid(input_downbeat),source, 
+                 analysis_data['ground_truth']['downbeat'], analysis_data['predict']['downbeat'], analysis_data['baseline']['downbeat'])
     progress_bar.set_description("done")
     if progress_bar.n > 95:
         progress_bar.update(100-progress_bar.n)
@@ -459,14 +594,27 @@ if 'metrics' in globals() and len(metrics['baseline_onset_f']) > 0:
     tqdm.write(f"Predict F-measure_no_offset(COnP F1-score) (avg): {np.mean(metrics['predict_f_no_offset']):.4f}")
     # tqdm.write(f"Predict len of notes diff (avg): {np.mean(metrics['predict_len_diff']):.4f}")
     tqdm.write("="*50)
+    
+    # Save summary to file
+    summary_path = os.path.join(args.eval_dir, "result.txt")
+    with open(summary_path, "w") as f:
+        f.write("="*50 + "\n")
+        f.write("AVERAGE METRICS ACROSS TEST FILES:\n")
+        f.write("="*50 + "\n")
+        f.write(f"Baseline Onset_F-measure(COn F1-score) (avg): {np.mean(metrics['baseline_onset_f']):.4f}\n")
+        f.write(f"Baseline F-measure_no_offset(COnP F1-score) (avg): {np.mean(metrics['baseline_f_no_offset']):.4f}\n")
+        f.write(f"Predict Onset_F-measure(COn F1-score) (avg): {np.mean(metrics['predict_onset_f']):.4f}\n")
+        f.write(f"Predict F-measure_no_offset(COnP F1-score) (avg): {np.mean(metrics['predict_f_no_offset']):.4f}\n")
+        f.write("="*50 + "\n")
     # tqdm.write(baseline_eval, predict_eval)
 tqdm.write(f"numbers of error data: {error_count}")
 
 """
 TODO
 f1 score拿去validation
-調threshold參數(V)
-把baseline postprocess result concat 到 model input(V)
-training set, test set for postprocessing(V)
+# 調threshold參數(V)
+# 把baseline postprocess result concat 到 model input(V)
+# training set, test set for postprocessing(V)
 
+把postprocess後的onset silence beat downbeat（1/0） 
 """

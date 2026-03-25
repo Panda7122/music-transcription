@@ -70,6 +70,7 @@ class LSTMModel(torch.nn.Module):
         self.conv2 = torch.nn.Conv1d(hidden_dim, hidden_dim, kernel_size=kernal_size,padding='same')
         self.conv3 = torch.nn.Conv1d(hidden_dim, hidden_dim, kernel_size=kernal_size,padding='same')
         self.conv4 = torch.nn.Conv1d(hidden_dim, hidden_dim, kernel_size=kernal_size,padding='same')
+        
         self.conv5 = torch.nn.Conv1d(hidden_dim*2, hidden_dim, kernel_size=kernal_size,padding='same')
         self.conv6 = torch.nn.Conv1d(hidden_dim, hidden_dim, kernel_size=kernal_size,padding='same')
         self.conv7 = torch.nn.Conv1d(hidden_dim, hidden_dim, kernel_size=kernal_size,padding='same')
@@ -228,6 +229,7 @@ def main(args):
     validation_silence_loss = []
     validation_beat_loss = []
     validation_downbeat_loss = []
+    min_val_loss = float('inf')
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=1e-3)
     for e in tqdm.trange(epoch, position=0, desc="epoch", leave=False):
         average_training_total_loss = 0
@@ -295,6 +297,12 @@ def main(args):
             tqdm.tqdm.write(f"[Epoch {e}] Avg Validation loss: {average_validation_total_loss:.6f}; "
                    f"Onset: {average_validation_onset_loss:.6f}, Silence: {average_validation_silence_loss:.6f}, "
                    f"Beat: {average_validation_beat_loss:.6f}, Downbeat: {average_validation_downbeat_loss:.6f}")
+            
+            if average_validation_total_loss < min_val_loss:
+                min_val_loss = average_validation_total_loss
+                best_model_path = os.path.join(args.save_dir, "best_model.pt")
+                torch.save(model.state_dict(), best_model_path)
+                tqdm.tqdm.write(f"[Saved] New best model saved to {best_model_path} with loss {min_val_loss:.6f}")
     # Plot total loss
     plt.figure(figsize=(10, 6))
     epochs = range(1, len(training_total_loss) + 1)
@@ -406,3 +414,7 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
     main(args)
+"""
+TODO:
+save best/last epoch model result
+"""
